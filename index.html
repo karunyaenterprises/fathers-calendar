@@ -112,20 +112,21 @@ async function saveEntry(id){
  if(!name)return toast('Enter the name');if(!(qty>0))return toast('Enter number of calendars');
  if(!id){const d=entries.find(e=>key(e.name)===key(name)&&key(e.place)===key(place));
   if(d&&!confirm(`Already given to ${d.name}${d.place?' ('+d.place+')':''} by ${d.byName} on ${fd(d.at)}.\nAdd anyway?`))return}
- try{await db.runTransaction(async t=>{
-  const old=id?entries.find(e=>e.id===id):null,gr=db.collection('users').doc(old?old.by:me.id),gs=await t.get(gr);
-  const have=gs.data().stock||0,ns=have-(qty-(old?old.qty:0));
-  if(ns<0)throw new Error('Not enough stock. Available: '+have);
-  t.update(gr,{stock:ns});const data={name,place,phone,note,qty};
-  if(old)t.update(db.collection('entries').doc(id),data);
-  else t.set(db.collection('entries').doc(),{...data,by:me.id,byName:me.name,at:Date.now()});
- })}catch(e){return toast(e.message||'Could not save. Check internet')}
- if(id){closeSheet()}else{tab='list'}render();toast('Saved')
+ const old=id?entries.find(e=>e.id===id):null,gid=old?old.by:me.id;
+ const have=gid===me.id?(me.stock||0):((users.find(u=>u.id===gid)||{}).stock||0);
+ const delta=qty-(old?old.qty:0);
+ if(have-delta<0)return toast('Not enough stock. Available: '+have);
+ const b=db.batch(),data={name,place,phone,note,qty};
+ b.update(db.collection('users').doc(gid),{stock:firebase.firestore.FieldValue.increment(-delta)});
+ if(old)b.update(db.collection('entries').doc(id),data);
+ else b.set(db.collection('entries').doc(),{...data,by:me.id,byName:me.name,at:Date.now()});
+ b.commit().catch(e=>toast('Could not sync: '+(e.message||'error')));
+ if(id){closeSheet()}else{tab='list'}render();toast(navigator.onLine?'Saved':'Saved. Will sync when online')
 }
 async function delEntry(id){
  const e=entries.find(x=>x.id===id);if(!confirm(`Delete ${e.name}? ${e.qty} calendars go back to ${e.byName}'s stock.`))return;
- try{await db.runTransaction(async t=>{const gr=db.collection('users').doc(e.by),gs=await t.get(gr);
-  if(gs.exists)t.update(gr,{stock:(gs.data().stock||0)+e.qty});t.delete(db.collection('entries').doc(id))});toast('Deleted')}catch(x){toast('Could not delete')}
+ const b=db.batch();b.update(db.collection('users').doc(e.by),{stock:firebase.firestore.FieldValue.increment(e.qty)});b.delete(db.collection('entries').doc(id));
+ b.commit().catch(x=>toast('Could not sync delete'));toast('Deleted')
 }
 /* admin */
 function adminView(){
@@ -136,11 +137,11 @@ function adminView(){
  `<div class="card"><h4>Add a person</h4><label>Name</label><input id="nu_n"><label>Mobile number</label><input id="nu_m" type="tel" inputmode="numeric"><label>Password (min 6)</label><input id="nu_p"><button class="full" onclick="addUser()">Create login</button></div>`;
 }
 async function addMain(){const n=parseInt($('#ms').value,10);if(!(n>0))return toast('Enter a number');
- await db.collection('users').doc(me.id).update({stock:firebase.firestore.FieldValue.increment(n)});toast('Main stock updated')}
+ db.collection('users').doc(me.id).update({stock:firebase.firestore.FieldValue.increment(n)}).catch(()=>toast('Could not sync'));toast('Main stock updated')}
 async function giveStock(uid){const n=parseInt($('#gs_'+uid).value,10);if(!(n>0))return toast('Enter a number');
- try{await db.runTransaction(async t=>{const a=db.collection('users').doc(me.id),b=db.collection('users').doc(uid),as=await t.get(a),bs=await t.get(b);
-  if((as.data().stock||0)<n)throw new Error('Main stock has only '+(as.data().stock||0));
-  t.update(a,{stock:as.data().stock-n});t.update(b,{stock:(bs.data().stock||0)+n})});toast('Stock given')}catch(e){toast(e.message||'Failed')}}
+ if((me.stock||0)<n)return toast('Main stock has only '+(me.stock||0));
+ const b=db.batch();b.update(db.collection('users').doc(me.id),{stock:firebase.firestore.FieldValue.increment(-n)});b.update(db.collection('users').doc(uid),{stock:firebase.firestore.FieldValue.increment(n)});
+ b.commit().catch(()=>toast('Could not sync'));toast('Stock given')}
 async function toggleU(uid,v){await db.collection('users').doc(uid).update({active:v})}
 async function addUser(){
  const name=$('#nu_n').value.trim(),m=$('#nu_m').value.trim(),p=$('#nu_p').value;
